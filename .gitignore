@@ -1,0 +1,5 @@
+# Identifiants WiFi de l'ESP32 (voir Serveur/main/secrets.example.h)
+Serveur/main/secrets.h
+
+# Local Netlify folder
+.netlify

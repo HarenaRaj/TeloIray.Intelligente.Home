@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TeloIray - Maison</title>
+<!-- Client MQTT pour navigateur (MQTT sur WebSocket sécurisé) -->
+<script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"></script>
+<style>
+  :root { color-scheme: light dark; --accent: #2e7d32; --on: #f9c74f; --warn: #c62828; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: Canvas; color: CanvasText; }
+  main { max-width: 640px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  h2 { font-size: 1rem; margin: 24px 0 10px; opacity: .8; }
+  .sub { opacity: .7; margin: 0 0 16px; font-size: .9rem; }
+  .card { border: 1px solid #8884; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .row { display: flex; justify-content: space-between; padding: 4px 0; }
+  .row span:first-child { opacity: .7; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  .primary { width: 100%; padding: 14px; font-size: 1rem; border: 0; border-radius: 10px; background: #8883; }
+  label { display: block; font-size: .85rem; opacity: .8; margin: 10px 0 4px; }
+  input[type=text], input[type=password] { width: 100%; padding: 10px; font-size: 1rem;
+           border: 1px solid #8886; border-radius: 8px; background: transparent; color: inherit; }
+  .check { display: flex; gap: 8px; align-items: center; margin: 12px 0; font-size: .9rem; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #888; margin-right: 6px; }
+  .dot.ok { background: var(--accent); }
+  .dot.ko { background: var(--warn); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .lamp { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 14px;
+          border: 1px solid #8884; border-radius: 12px; background: #8881; text-align: left; }
+  .lamp .icon { font-size: 1.4rem; filter: grayscale(1); opacity: .5; }
+  .lamp .name { font-weight: 600; }
+  .lamp .state { font-size: .8rem; opacity: .75; }
+  .lamp.on { background: var(--on); color: #222; border-color: var(--on); }
+  .lamp.on .icon { filter: none; opacity: 1; }
+  .lamp.pending { opacity: .5; }
+  .lamp:disabled { cursor: default; opacity: .4; }
+  .alarm { border: 1px solid #8884; border-radius: 12px; padding: 10px 16px; }
+  .alarm.triggered { border-color: var(--warn); background: #c628281f; }
+  .alarm .banner { color: var(--warn); font-weight: 700; padding: 6px 0; }
+  .alarm .note { opacity: .75; font-size: .85rem; padding: 6px 0; }
+  .zone { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; gap: 12px; }
+  .zone button { padding: 8px 14px; border-radius: 8px; border: 1px solid #8886; background: #8882;
+                 color: inherit; font: inherit; cursor: pointer; }
+  .zone button:disabled { opacity: .4; cursor: default; }
+  details { margin-top: 24px; border: 1px solid #8884; border-radius: 12px; padding: 12px 16px; }
+  summary { cursor: pointer; opacity: .8; }
+  .link { background: none; border: 0; padding: 8px; font-size: .85rem; opacity: .7; text-decoration: underline; }
+  #msg { color: var(--warn); min-height: 1.2em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>TeloIray Intelligente Home</h1>
+  <p class="sub">Contrôle à distance via le cloud</p>
+
+  <!-- Réglages de connexion au broker -->
+  <form id="setup" class="card" hidden>
+    <label for="host">Adresse du broker (sans mqtts:// ni port)</label>
+    <input id="host" type="text" placeholder="xxxxxxxx.ala.eu-central-1.emqxsl.com" required autocomplete="off">
+    <label for="port">Port WebSocket TLS (EMQX Serverless : 8084)</label>
+    <input id="port" type="text" inputmode="numeric" value="8084" required>
+    <label for="user">Identifiant MQTT (accès tableau de bord)</label>
+    <input id="user" type="text" required autocomplete="username">
+    <label for="pass">Mot de passe MQTT</label>
+    <input id="pass" type="password" required autocomplete="current-password">
+    <label for="base">Topic de base</label>
+    <input id="base" type="text" value="teloiray/maison" required>
+    <div class="check"><input id="remember" type="checkbox"><label for="remember" style="margin:0">Mémoriser sur cet appareil</label></div>
+    <button class="primary" type="submit">Se connecter</button>
+  </form>
+
+  <!-- Tableau de bord -->
+  <section id="dash" hidden>
+    <div class="card">
+      <div class="row"><span>Cloud</span><span><i id="cloudDot" class="dot"></i><span id="cloud">-</span></span></div>
+      <div class="row"><span>ESP32 (maison)</span><span><i id="espDot" class="dot"></i><span id="esp">-</span></span></div>
+    </div>
+
+    <div id="alarm"></div>
+    <div id="lights"><p class="sub">En attente de l'état de la maison...</p></div>
+
+    <details>
+      <summary>Informations ESP32</summary>
+      <div class="row"><span>IP locale</span><span id="ip">-</span></div>
+      <div class="row"><span>Signal WiFi</span><span id="rssi">-</span></div>
+      <div class="row"><span>Mémoire libre</span><span id="heap">-</span></div>
+      <div class="row"><span>Allumé depuis</span><span id="uptime">-</span></div>
+      <div class="row"><span>Dernière mise à jour</span><span id="seen">-</span></div>
+    </details>
+
+    <button class="link" id="logout">Changer les identifiants</button>
+  </section>
+
+  <div id="msg"></div>
+</main>
+
+<script>
+const STORE_KEY = 'teloiray-mqtt';
+const FLOORS = { rdc: 'Rez-de-chaussée', etage: '1er étage' };
+const $ = id => document.getElementById(id);
+let client = null;
+let settings = null;
+let espOnline = false;
+let lastLights = [];
+let lastAlarm = null;
+
+function fmtUptime(s) {
+  const j = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600),
+        m = Math.floor(s % 3600 / 60);
+  return (j ? j + 'j ' : '') + h + 'h ' + m + 'min';
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function setDot(id, state) { $(id).className = 'dot' + (state === true ? ' ok' : state === false ? ' ko' : ''); }
+
+// Une tuile par lampe, regroupées par étage (même présentation que la page locale).
+function renderLights(lights) {
+  lastLights = lights;
+  const root = $('lights');
+  root.replaceChildren();
+  for (const floor of Object.keys(FLOORS)) {
+    const list = lights.filter(l => l.floor === floor);
+    if (!list.length) continue;
+    root.append(el('h2', '', FLOORS[floor]));
+    const grid = el('div', 'grid');
+    for (const l of list) {
+      const btn = el('button', 'lamp' + (l.on === true ? ' on' : ''));
+      btn.append(el('span', 'icon', '💡'), el('span', 'name', l.name),
+                 el('span', 'state', l.on === true ? 'Allumée' : l.on === false ? 'Éteinte' : 'Toucher pour basculer'));
+      btn.disabled = !espOnline;
+      btn.onclick = () => toggle(l.id, btn);
+      grid.append(btn);
+    }
+    root.append(grid);
+  }
+}
+
+// Section alarme (Arduino Uno) : état des deux zones + armer / désarmer.
+function renderAlarm(a) {
+  lastAlarm = a;
+  const root = $('alarm');
+  root.replaceChildren();
+  if (!a) return;
+  root.append(el('h2', '', 'Alarme'));
+  const box = el('div', 'alarm' + (a.triggered ? ' triggered' : ''));
+  if (!a.link) box.append(el('div', 'note', 'Arduino Uno injoignable : vérifier la liaison RS485.'));
+  if (a.triggered) box.append(el('div', 'banner', '⚠ ALARME DÉCLENCHÉE'));
+  for (const [id, label] of [['in', 'Intérieure'], ['out', 'Extérieure']]) {
+    const armed = a[id];
+    const row = el('div', 'zone');
+    const text = el('span', '', label + ' : ');
+    text.append(el('b', '', a.link ? (armed ? 'armée' : 'désarmée') : '?'));
+    const btn = el('button', '', armed ? 'Désarmer' : 'Armer');
+    btn.disabled = !(espOnline && a.link);
+    btn.onclick = () => {
+      if (confirm((armed ? 'Désarmer' : 'Armer') + " l'alarme " + label.toLowerCase() + ' ?'))
+        setAlarm(id, armed ? 'off' : 'on', btn);
+    };
+    row.append(text, btn);
+    box.append(row);
+  }
+  root.append(box);
+}
+
+function setAlarm(id, state, btn) {
+  if (!client || !client.connected) return;
+  btn.disabled = true;
+  client.publish(settings.base + '/alarm/' + id + '/set', state, { qos: 1 });
+}
+
+function toggle(id, btn) {
+  if (!client || !client.connected) return;
+  btn.classList.add('pending');
+  client.publish(settings.base + '/light/' + id + '/set', 'toggle', { qos: 1 });
+}
+
+function render(d) {
+  renderAlarm(d.alarm);
+  renderLights(d.lights || []);
+  $('ip').textContent = d.ip;
+  $('rssi').textContent = d.rssi + ' dBm';
+  $('heap').textContent = Math.round(d.heap / 1024) + ' Ko';
+  $('uptime').textContent = fmtUptime(d.uptime);
+  $('seen').textContent = new Date().toLocaleTimeString('fr-FR');
+}
+
+function showSetup() {
+  const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+  if (saved) {
+    $('host').value = saved.host; $('user').value = saved.user;
+    $('pass').value = saved.pass; $('base').value = saved.base;
+    $('port').value = saved.port || 8084;
+    $('remember').checked = true;
+  }
+  $('setup').hidden = false;
+  $('dash').hidden = true;
+}
+
+function connect(s) {
+  settings = s;
+  $('setup').hidden = true;
+  $('dash').hidden = false;
+  $('msg').textContent = '';
+  $('cloud').textContent = 'connexion...';
+  setDot('cloudDot', null);
+
+  client = mqtt.connect('wss://' + s.host + ':' + (s.port || 8084) + '/mqtt', {
+    username: s.user,
+    password: s.pass,
+    clientId: 'dashboard-' + Math.random().toString(16).slice(2, 10),
+    reconnectPeriod: 5000,
+    connectTimeout: 10000,
+  });
+
+  client.on('connect', () => {
+    $('cloud').textContent = 'connecté';
+    setDot('cloudDot', true);
+    $('msg').textContent = '';
+    client.subscribe([s.base + '/status', s.base + '/online'], { qos: 1 });
+  });
+
+  client.on('reconnect', () => { $('cloud').textContent = 'reconnexion...'; setDot('cloudDot', null); });
+  client.on('offline', () => { $('cloud').textContent = 'hors ligne'; setDot('cloudDot', false); });
+
+  client.on('error', err => {
+    $('msg').textContent = 'Erreur : ' + err.message;
+    if (/auth|identifier|Not authorized|Bad username/i.test(err.message)) {
+      client.end(true);
+      showSetup();
+    }
+  });
+
+  client.on('message', (topic, payload) => {
+    const text = payload.toString();
+    if (topic === s.base + '/online') {
+      espOnline = text === 'online';
+      $('esp').textContent = espOnline ? 'en ligne' : 'hors ligne';
+      setDot('espDot', espOnline);
+      renderAlarm(lastAlarm);
+      renderLights(lastLights);
+    } else if (topic === s.base + '/status') {
+      try { render(JSON.parse(text)); } catch (e) { /* message invalide ignoré */ }
+    }
+  });
+}
+
+$('setup').addEventListener('submit', e => {
+  e.preventDefault();
+  const s = {
+    host: $('host').value.trim().replace(/^\w+:\/\//, '').replace(/[:\/].*$/, ''),
+    port: parseInt($('port').value, 10) || 8084,
+    user: $('user').value.trim(),
+    pass: $('pass').value,
+    base: $('base').value.trim().replace(/\/+$/, ''),
+  };
+  if ($('remember').checked) localStorage.setItem(STORE_KEY, JSON.stringify(s));
+  else localStorage.removeItem(STORE_KEY);
+  connect(s);
+});
+
+$('logout').addEventListener('click', () => {
+  if (client) client.end(true);
+  showSetup();
+});
+
+const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+if (saved) connect(saved); else showSetup();
+</script>
+</body>
+</html>

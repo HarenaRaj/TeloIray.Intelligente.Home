@@ -1,5 +1,5 @@
 {
     "board": "arduino:avr:uno",
     "port": "COM7",
-    "sketch": "main.ino"
+    "sketch": "main/main.ino"
 }

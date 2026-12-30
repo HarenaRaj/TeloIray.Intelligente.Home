@@ -1,8 +1,12 @@
 void initializeReception(int bound, int pin)
 {
+    // Pins choisies AVANT vw_setup() : par défaut VirtualWire prend
+    // les pins 10 (PTT) et 11 (RX), réservées à la liaison ESP32.
+    vw_set_rx_pin(pin);
+    vw_set_ptt_pin(9);  // libre (l'Uno n'émet pas en radio)
+    vw_set_tx_pin(12);  // libre
     vw_setup(bound);
     vw_rx_start();
-    vw_set_rx_pin(pin);
 }
 
 char getReceivedData()

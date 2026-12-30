@@ -14,7 +14,6 @@ void intializePin(int latchP, int clockP, int dataP)
     clockPin = clockP;
     dataPin = dataP;
     pinMode(latchPin, OUTPUT);
-    Serial.println("fichier 2");
 }
 
 void digitalWriteShiftOut(int pin, bool state)
