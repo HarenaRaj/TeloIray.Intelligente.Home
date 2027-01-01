@@ -7,9 +7,13 @@
 //
 // L'Arduino Uno du dossier Dashboard gère l'alarme (capteurs, sirènes,
 // télécommande 433 MHz). L'ESP32 dialogue avec lui par RS485 (Serial1) :
-//   Uno -> ESP32 : "STATE in=1 out=0 alarm=0"  (à chaque changement + toutes les 30 s)
+//   Uno -> ESP32 : "STATE rdc=1 etage=1 out=0 alarm=0"
+//                                              (à chaque changement + toutes les 30 s)
 //                  "EVENT alarm"               (déclenchement)
-//   ESP32 -> Uno : "SET in 1|0", "SET out 1|0", "GET"
+//   ESP32 -> Uno : "SET in|rdc|etage|out 1|0", "GET"
+//
+// L'alarme intérieure a deux fils : RDC (A0) et étage (A1). "in" arme ou
+// désarme les deux ensemble, "rdc" et "etage" chacun séparément.
 
 #pragma once
 
@@ -18,17 +22,23 @@
 
 enum class AlarmZone : uint8_t
 {
-    Inside,  // "in"  : alarme intérieure (capteur à fil)
-    Outside  // "out" : alarme extérieure
+    Inside,  // "in"    : intérieure complète (RDC + étage ensemble)
+    Outside, // "out"   : alarme extérieure (sans capteur)
+    Rdc,     // "rdc"   : intérieure, rez-de-chaussée seul
+    Etage    // "etage" : intérieure, étage seul
 };
 
 struct AlarmState
 {
     bool link;      // l'Uno a donné des nouvelles récemment
-    bool inside;    // alarme intérieure armée
+    bool rdc;       // intérieure RDC armée
+    bool etage;     // intérieure étage armée
     bool outside;   // alarme extérieure armée
     bool triggered; // alarme en cours de déclenchement
 };
+
+// Nom lisible d'une zone, pour le moniteur série.
+const char *alarmZoneName(AlarmZone zone);
 
 void alarmBegin();
 
@@ -38,12 +48,13 @@ bool alarmLoop(bool &triggeredEvent);
 
 AlarmState alarmState();
 
-// "in" / "out" -> index de zone (0 / 1), -1 si inconnu.
+// "in" / "out" / "rdc" / "etage" -> index de zone (AlarmZone), -1 si inconnu.
 int findAlarmZone(const char *id, size_t length);
 
 // Applique une commande (on = armer, off = désarmer, toggle).
 // Renvoie false si l'Uno est injoignable.
 bool applyAlarmCommand(AlarmZone zone, LightCommand command);
 
-// {"link":true,"in":true,"out":false,"triggered":false}
+// {"link":true,"in":true,"rdc":true,"etage":true,"out":false,"triggered":false}
+// ("in" = RDC et étage tous les deux armés)
 String alarmJson();

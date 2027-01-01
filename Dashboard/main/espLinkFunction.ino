@@ -16,10 +16,13 @@
 // changement et toutes les 30 s, pour limiter le trafic.
 //
 // Protocole texte, une ligne par message :
-//   Uno -> ESP32 : "STATE in=1 out=0 alarm=0"  (à chaque changement + toutes les 30 s)
+//   Uno -> ESP32 : "STATE rdc=1 etage=1 out=0 alarm=0"
+//                                              (à chaque changement + toutes les 30 s)
 //                  "EVENT alarm"               (déclenchement de l'alarme)
-//   ESP32 -> Uno : "SET in 1" / "SET in 0"     (armer / désarmer l'alarme intérieure)
-//                  "SET out 1" / "SET out 0"   (armer / désarmer l'alarme extérieure)
+//   ESP32 -> Uno : "SET in 1|0"                (armer / désarmer RDC + étage ensemble)
+//                  "SET rdc 1|0"               (intérieure, rez-de-chaussée seul)
+//                  "SET etage 1|0"             (intérieure, étage seul)
+//                  "SET out 1|0"               (alarme extérieure)
 //                  "GET"                       (demande l'état)
 //
 // DIAGNOSTIC (ESP_LINK_DEBUG = 1) : chaque message envoyé / reçu est affiché
@@ -105,9 +108,10 @@ void espLinkSendLine(const char *line)
 
 void sendState()
 {
-    char line[32];
-    snprintf(line, sizeof(line), "STATE in=%d out=%d alarm=%d",
-             insideAlarmActif ? 1 : 0, outsideAlarmActif ? 1 : 0, isAlarmActif ? 1 : 0);
+    char line[48];
+    snprintf(line, sizeof(line), "STATE rdc=%d etage=%d out=%d alarm=%d",
+             rdcAlarmActif ? 1 : 0, etageAlarmActif ? 1 : 0,
+             outsideAlarmActif ? 1 : 0, isAlarmActif ? 1 : 0);
     espLinkSendLine(line);
     lastStateSent = millis();
 }
@@ -120,17 +124,26 @@ void sendAlarmEvent()
 
 void executeEspCommand(const char *line)
 {
-    bool inBefore = insideAlarmActif;
+    bool rdcBefore = rdcAlarmActif;
+    bool etageBefore = etageAlarmActif;
     bool outBefore = outsideAlarmActif;
 
-    if (strcmp(line, "SET in 1") == 0)
-        setInsideAlarm(true);
-    else if (strcmp(line, "SET in 0") == 0)
-        setInsideAlarm(false);
-    else if (strcmp(line, "SET out 1") == 0)
-        setOutsideAlarm(true);
-    else if (strcmp(line, "SET out 0") == 0)
-        setOutsideAlarm(false);
+    // "SET <zone> <0|1>" : la zone est le texte entre les deux espaces.
+    const char *value = strrchr(line, ' ');
+    bool isSet = strncmp(line, "SET ", 4) == 0 && value != NULL && value > line + 4 &&
+                 (strcmp(value, " 0") == 0 || strcmp(value, " 1") == 0);
+    bool active = isSet && value[1] == '1';
+    size_t zoneLength = isSet ? (size_t)(value - (line + 4)) : 0;
+    const char *zone = line + 4;
+
+    if (isSet && zoneLength == 2 && strncmp(zone, "in", 2) == 0)
+        setInsideAlarm(active);
+    else if (isSet && zoneLength == 3 && strncmp(zone, "rdc", 3) == 0)
+        setRdcAlarm(active);
+    else if (isSet && zoneLength == 5 && strncmp(zone, "etage", 5) == 0)
+        setEtageAlarm(active);
+    else if (isSet && zoneLength == 3 && strncmp(zone, "out", 3) == 0)
+        setOutsideAlarm(active);
     else if (strcmp(line, "GET") != 0)
     {
 #if ESP_LINK_DEBUG
@@ -141,7 +154,8 @@ void executeEspCommand(const char *line)
 
     // Toujours répondre (GET, ou SET sans changement) : l'ESP32 attend
     // une confirmation et renvoie sa commande sinon.
-    if (insideAlarmActif == inBefore && outsideAlarmActif == outBefore)
+    if (rdcAlarmActif == rdcBefore && etageAlarmActif == etageBefore &&
+        outsideAlarmActif == outBefore)
         sendState();
 }
 

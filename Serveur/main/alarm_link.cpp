@@ -5,7 +5,7 @@ static char lineBuffer[48];
 static size_t lineLength = 0;
 static bool lineOverflow = false;
 
-static AlarmState state = {false, false, false, false};
+static AlarmState state = {false, false, false, false, false};
 static bool everSeen = false;
 static unsigned long lastSeen = 0;
 
@@ -43,10 +43,57 @@ static void sendLine(const char *line)
         Serial.printf("Alarme -> Uno : %s\n", line);
 }
 
+// Identifiant d'une zone dans le protocole ("SET <id> 1|0").
+static const char *zoneId(AlarmZone zone)
+{
+    switch (zone)
+    {
+    case AlarmZone::Inside:
+        return "in";
+    case AlarmZone::Rdc:
+        return "rdc";
+    case AlarmZone::Etage:
+        return "etage";
+    default:
+        return "out";
+    }
+}
+
+const char *alarmZoneName(AlarmZone zone)
+{
+    switch (zone)
+    {
+    case AlarmZone::Inside:
+        return "intérieure (RDC + étage)";
+    case AlarmZone::Rdc:
+        return "intérieure RDC";
+    case AlarmZone::Etage:
+        return "intérieure étage";
+    default:
+        return "extérieure";
+    }
+}
+
+// La zone est-elle dans l'état demandé ? ("in" : RDC et étage tous les deux)
+static bool zoneIs(AlarmZone zone, bool armed)
+{
+    switch (zone)
+    {
+    case AlarmZone::Inside:
+        return state.rdc == armed && state.etage == armed;
+    case AlarmZone::Rdc:
+        return state.rdc == armed;
+    case AlarmZone::Etage:
+        return state.etage == armed;
+    default:
+        return state.outside == armed;
+    }
+}
+
 static void sendSet(AlarmZone zone, bool armed)
 {
-    char line[16];
-    snprintf(line, sizeof(line), "SET %s %d", zone == AlarmZone::Inside ? "in" : "out", armed ? 1 : 0);
+    char line[20];
+    snprintf(line, sizeof(line), "SET %s %d", zoneId(zone), armed ? 1 : 0);
     sendLine(line);
     pendingSince = millis();
 }
@@ -73,8 +120,8 @@ static bool parseLine(const char *line, bool &triggeredEvent)
         return false;
     }
 
-    int in, out, alarm;
-    if (sscanf(line, "STATE in=%d out=%d alarm=%d", &in, &out, &alarm) != 3)
+    int rdc, etage, out, alarm;
+    if (sscanf(line, "STATE rdc=%d etage=%d out=%d alarm=%d", &rdc, &etage, &out, &alarm) != 4)
         return false; // ligne inconnue ou parasite : ignorée
 
     if (!state.link)
@@ -82,9 +129,10 @@ static bool parseLine(const char *line, bool &triggeredEvent)
     everSeen = true;
     lastSeen = millis();
 
-    AlarmState next = {true, in != 0, out != 0, alarm != 0};
-    bool changed = next.link != state.link || next.inside != state.inside ||
-                   next.outside != state.outside || next.triggered != state.triggered;
+    AlarmState next = {true, rdc != 0, etage != 0, out != 0, alarm != 0};
+    bool changed = next.link != state.link || next.rdc != state.rdc ||
+                   next.etage != state.etage || next.outside != state.outside ||
+                   next.triggered != state.triggered;
     state = next;
     return changed;
 }
@@ -128,8 +176,7 @@ bool alarmLoop(bool &triggeredEvent)
     // Commande non confirmée (collision en half-duplex ?) : on la renvoie.
     if (pending)
     {
-        bool current = pendingZone == AlarmZone::Inside ? state.inside : state.outside;
-        if (current == pendingArmed)
+        if (zoneIs(pendingZone, pendingArmed))
             pending = false;
         else if (millis() - pendingSince > ALARM_RETRY_MS)
         {
@@ -181,6 +228,10 @@ int findAlarmZone(const char *id, size_t length)
         return (int)AlarmZone::Inside;
     if (length == 3 && strncmp(id, "out", 3) == 0)
         return (int)AlarmZone::Outside;
+    if (length == 3 && strncmp(id, "rdc", 3) == 0)
+        return (int)AlarmZone::Rdc;
+    if (length == 5 && strncmp(id, "etage", 5) == 0)
+        return (int)AlarmZone::Etage;
     return -1;
 }
 
@@ -189,7 +240,8 @@ bool applyAlarmCommand(AlarmZone zone, LightCommand command)
     if (!state.link || command == LightCommand::None)
         return false;
 
-    bool current = zone == AlarmZone::Inside ? state.inside : state.outside;
+    // Basculer "in" : tout armer, sauf si RDC et étage sont déjà armés tous les deux.
+    bool current = zoneIs(zone, true);
     bool armed = command == LightCommand::On    ? true
                  : command == LightCommand::Off ? false
                                                 : !current;
@@ -208,7 +260,11 @@ String alarmJson()
     String json = "{\"link\":";
     json += state.link ? "true" : "false";
     json += ",\"in\":";
-    json += state.inside ? "true" : "false";
+    json += state.rdc && state.etage ? "true" : "false";
+    json += ",\"rdc\":";
+    json += state.rdc ? "true" : "false";
+    json += ",\"etage\":";
+    json += state.etage ? "true" : "false";
     json += ",\"out\":";
     json += state.outside ? "true" : "false";
     json += ",\"triggered\":";

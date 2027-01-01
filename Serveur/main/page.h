@@ -42,6 +42,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
   .alarm .banner { color: var(--warn); font-weight: 700; padding: 6px 0; }
   .alarm .note { opacity: .75; font-size: .85rem; padding: 6px 0; }
   .zone { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; gap: 12px; }
+  .zone.sub { padding-left: 20px; }
   .zone button { padding: 8px 14px; border-radius: 8px; border: 1px solid #8886; background: #8882;
                  color: inherit; font: inherit; cursor: pointer; }
   .zone button:disabled { opacity: .4; cursor: default; }
@@ -119,16 +120,24 @@ function renderAlarm(a) {
   const box = el('div', 'alarm' + (a.triggered ? ' triggered' : ''));
   if (!a.link) box.append(el('div', 'note', 'Arduino Uno injoignable : vérifier la liaison RS485.'));
   if (a.triggered) box.append(el('div', 'banner', '⚠ ALARME DÉCLENCHÉE'));
-  for (const [id, label] of [['in', 'Intérieure'], ['out', 'Extérieure']]) {
-    const armed = a[id];
-    const row = el('div', 'zone');
-    const text = el('span', '', label + ' : ');
-    text.append(el('b', '', a.link ? (armed ? 'armée' : 'désarmée') : '?'));
+  // Intérieure = RDC (A0) + étage (A1), armés ensemble ou séparément.
+  const zones = [
+    { id: 'in', label: 'Intérieure', name: "l'alarme intérieure (RDC + étage)" },
+    { id: 'rdc', label: 'RDC', name: "l'alarme du RDC", sub: true },
+    { id: 'etage', label: 'Étage', name: "l'alarme de l'étage", sub: true },
+    { id: 'out', label: 'Extérieure', name: "l'alarme extérieure" },
+  ];
+  for (const z of zones) {
+    const armed = z.id === 'in' ? a.rdc && a.etage : a[z.id];
+    const partial = z.id === 'in' && !armed && (a.rdc || a.etage);
+    const row = el('div', 'zone' + (z.sub ? ' sub' : ''));
+    const text = el('span', '', z.label + ' : ');
+    text.append(el('b', '', a.link ? (armed ? 'armée' : partial ? 'partielle' : 'désarmée') : '?'));
     const btn = el('button', '', armed ? 'Désarmer' : 'Armer');
     btn.disabled = !(a.link);
     btn.onclick = () => {
-      if (confirm((armed ? 'Désarmer' : 'Armer') + " l'alarme " + label.toLowerCase() + ' ?'))
-        setAlarm(id, armed ? 'off' : 'on', btn);
+      if (confirm((armed ? 'Désarmer ' : 'Armer ') + z.name + ' ?'))
+        setAlarm(z.id, armed ? 'off' : 'on', btn);
     };
     row.append(text, btn);
     box.append(row);

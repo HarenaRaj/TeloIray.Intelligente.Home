@@ -190,7 +190,7 @@ void runLightCommand(int index, LightCommand command, const char *source)
 // Arme / désarme une zone de l'alarme de l'Uno. Renvoie false si l'Uno est injoignable.
 bool runAlarmCommand(AlarmZone zone, LightCommand command, const char *source)
 {
-    const char *name = zone == AlarmZone::Inside ? "intérieure" : "extérieure";
+    const char *name = alarmZoneName(zone);
     if (!applyAlarmCommand(zone, command))
     {
         Serial.printf("Alarme %s : commande impossible, Uno injoignable (%s)\n", name, source);
@@ -262,7 +262,8 @@ void handleLight()
     server.send(200, "application/json", "{\"ok\":true}");
 }
 
-// POST /api/alarm avec id=in | out et state=on (armer) | off (désarmer) | toggle
+// POST /api/alarm avec id=in | rdc | etage | out et state=on (armer) | off (désarmer) | toggle
+// (in = RDC + étage ensemble)
 void handleAlarm()
 {
     String id = server.arg("id");
@@ -272,7 +273,7 @@ void handleAlarm()
     LightCommand command = parseLightCommand(state.c_str(), state.length());
     if (zone < 0 || command == LightCommand::None)
     {
-        server.send(400, "application/json", "{\"error\":\"id doit valoir in ou out, state on, off ou toggle\"}");
+        server.send(400, "application/json", "{\"error\":\"id doit valoir in, rdc, etage ou out, state on, off ou toggle\"}");
         return;
     }
 

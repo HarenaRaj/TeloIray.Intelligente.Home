@@ -19,10 +19,13 @@
 #define INSIDE_ALARME_PIN 5
 #define RECEIVED_DATA_PIN 7
 
-#define FIL_SENSOR_PIN A0         // fil de l'alarme intérieure
-#define OUTSIDE_FIL_SENSOR_PIN A1 // fil de l'alarme extérieure (même montage que A0)
-#define FIL_CUT_THRESHOLD 300     // lecture < seuil = fil coupé
-#define OUTSIDE_FIL_ENABLED 1     // 0 = A1 ne déclenche pas l'alarme (valeur toujours affichée)
+// Alarme intérieure = 2 fils, armés ensemble ("Intérieure") ou séparément.
+// L'alarme extérieure n'a pas de capteur.
+#define RDC_FIL_SENSOR_PIN A0   // fil du rez-de-chaussée
+#define ETAGE_FIL_SENSOR_PIN A1 // fil de l'étage (même montage que A0)
+#define FIL_CUT_THRESHOLD 300   // lecture < seuil = fil coupé
+#define FIL_CUT_DELAY_MS 300    // le fil doit rester coupé ce temps-là pour déclencher
+                                // (les chutes plus courtes sont des parasites : ignorées)
 
 // Affiche les valeurs de A0 et A1 dans le moniteur série (115200 bauds)
 // toutes les SENSOR_DEBUG_INTERVAL ms. Mettre 0 pour ne plus les afficher.
@@ -40,12 +43,13 @@
 #define LED_INDICATOR_PIN 2
 #define BUZZER_PIN 3
 
-bool insideAlarmActif = true;
+bool rdcAlarmActif = true;   // intérieure, rez-de-chaussée (A0)
+bool etageAlarmActif = true; // intérieure, étage (A1)
 bool outsideAlarmActif = false;
 
 bool isAlarmActif = false;
-bool insideTriggered = false;  // la zone intérieure a déclenché l'alarme
-bool outsideTriggered = false; // la zone extérieure a déclenché l'alarme
+bool rdcTriggered = false;   // le fil du RDC a déclenché l'alarme
+bool etageTriggered = false; // le fil de l'étage a déclenché l'alarme
 
 void setup()
 {
@@ -59,8 +63,8 @@ void setup()
     /* Pin initialize arduino */
     pinMode(INSIDE_ALARME_PIN, OUTPUT);
 
-    pinMode(FIL_SENSOR_PIN, INPUT);
-    pinMode(OUTSIDE_FIL_SENSOR_PIN, INPUT);
+    pinMode(RDC_FIL_SENSOR_PIN, INPUT);
+    pinMode(ETAGE_FIL_SENSOR_PIN, INPUT);
 
     /* Shift Out intitialize */
     intializePin(LATCH_PIN, CLOCK_PIN, DATA_PIN); // latch, clock, data
@@ -83,7 +87,8 @@ void loop()
     char dataReceived = getReceivedData();
     if (dataReceived == '1')
     {
-        setInsideAlarm(!insideAlarmActif);
+        // Bouton 1 : toute l'alarme intérieure (RDC + étage)
+        setInsideAlarm(!isInsideFullyArmed());
     }
     if (dataReceived == '2')
     {
@@ -91,7 +96,9 @@ void loop()
     }
 
     int nAlarme = 0;
-    if (insideAlarmActif)
+    if (rdcAlarmActif)
+        nAlarme++;
+    if (etageAlarmActif)
         nAlarme++;
     if (outsideAlarmActif)
         nAlarme++;
@@ -99,33 +106,35 @@ void loop()
     blinkIndicator(nAlarme);
 
     /* Détection : chaque zone armée surveille son fil (coupé = alarme) */
-    int insideValue = analogRead(FIL_SENSOR_PIN);
-    int outsideValue = analogRead(OUTSIDE_FIL_SENSOR_PIN);
+    int rdcValue = analogRead(RDC_FIL_SENSOR_PIN);
+    int etageValue = analogRead(ETAGE_FIL_SENSOR_PIN);
 #if SENSOR_DEBUG
-    printSensors(insideValue, outsideValue);
+    printSensors(rdcValue, etageValue);
 #endif
-    bool insideCut = insideAlarmActif && insideValue < FIL_CUT_THRESHOLD;
-    bool outsideCut = OUTSIDE_FIL_ENABLED && outsideAlarmActif && outsideValue < FIL_CUT_THRESHOLD;
-    if (insideCut)
-        insideTriggered = true;
-    if (outsideCut)
-        outsideTriggered = true;
-    if (insideCut || outsideCut)
+    static unsigned long rdcCutSince = 0;
+    static unsigned long etageCutSince = 0;
+    bool rdcCut = filCutConfirmed(rdcValue, rdcCutSince, F("A0 (RDC)")) && rdcAlarmActif;
+    bool etageCut = filCutConfirmed(etageValue, etageCutSince, F("A1 (étage)")) && etageAlarmActif;
+    if (rdcCut)
+        rdcTriggered = true;
+    if (etageCut)
+        etageTriggered = true;
+    if (rdcCut || etageCut)
     {
         activateAlarme();
     }
 
     /* Arrêt : quand chaque zone qui a déclenché l'alarme a été désarmée */
     if (isAlarmActif &&
-        !(insideTriggered && insideAlarmActif) &&
-        !(outsideTriggered && outsideAlarmActif))
+        !(rdcTriggered && rdcAlarmActif) &&
+        !(etageTriggered && etageAlarmActif))
     {
         analogWrite(INSIDE_ALARME_PIN, 0);
         digitalWriteShiftOut(BUZZER_PIN, LOW);
         resetOutside();
         isAlarmActif = false;
-        insideTriggered = false;
-        outsideTriggered = false;
+        rdcTriggered = false;
+        etageTriggered = false;
         sendState();
     }
 
@@ -141,11 +150,69 @@ void loop()
  *  ARMEMENT (télécommande ou interface Web)
  *
  */
+/**
+ * @brief
+ *
+ *  FILTRE ANTI-PARASITES
+ *
+ */
+// Renvoie true si le fil est coupé sans interruption depuis au moins
+// FIL_CUT_DELAY_MS. cutSince mémorise le début de la coupure (0 = fil intact).
+bool filCutConfirmed(int value, unsigned long &cutSince, const __FlashStringHelper *name)
+{
+    (void)name; // utilisé seulement si SENSOR_DEBUG = 1
+    if (value >= FIL_CUT_THRESHOLD)
+    {
+#if SENSOR_DEBUG
+        unsigned long duration = millis() - cutSince;
+        if (cutSince != 0 && duration < FIL_CUT_DELAY_MS)
+        {
+            Serial.print(F("Chute ignorée sur "));
+            Serial.print(name);
+            Serial.print(F(" : "));
+            Serial.print(duration);
+            Serial.println(F(" ms"));
+        }
+#endif
+        cutSince = 0;
+        return false;
+    }
+
+    if (cutSince == 0)
+        cutSince = millis() | 1; // jamais 0 : 0 veut dire « fil intact »
+    return millis() - cutSince >= FIL_CUT_DELAY_MS;
+}
+
+bool isInsideFullyArmed()
+{
+    return rdcAlarmActif && etageAlarmActif;
+}
+
+// "Intérieure" : arme / désarme le RDC et l'étage ensemble.
 void setInsideAlarm(bool active)
 {
-    if (insideAlarmActif == active)
+    if (rdcAlarmActif == active && etageAlarmActif == active)
         return;
-    insideAlarmActif = active;
+    rdcAlarmActif = active;
+    etageAlarmActif = active;
+    buzzerIndicator(2);
+    sendState();
+}
+
+void setRdcAlarm(bool active)
+{
+    if (rdcAlarmActif == active)
+        return;
+    rdcAlarmActif = active;
+    buzzerIndicator(2);
+    sendState();
+}
+
+void setEtageAlarm(bool active)
+{
+    if (etageAlarmActif == active)
+        return;
+    etageAlarmActif = active;
     buzzerIndicator(2);
     sendState();
 }
@@ -217,21 +284,21 @@ void buzzerIndicator(int once)
 }
 
 #if SENSOR_DEBUG
-// Ex. : "A0 (intérieure) = 812 | A1 (extérieure) = 95 COUPÉ"
-void printSensors(int insideValue, int outsideValue)
+// Ex. : "A0 (RDC) = 812 | A1 (étage) = 95 COUPÉ"
+void printSensors(int rdcValue, int etageValue)
 {
     static unsigned long lastPrint = 0;
     if (millis() - lastPrint < SENSOR_DEBUG_INTERVAL)
         return;
     lastPrint = millis();
 
-    Serial.print(F("A0 (intérieure) = "));
-    Serial.print(insideValue);
-    if (insideValue < FIL_CUT_THRESHOLD)
+    Serial.print(F("A0 (RDC) = "));
+    Serial.print(rdcValue);
+    if (rdcValue < FIL_CUT_THRESHOLD)
         Serial.print(F(" COUPÉ"));
-    Serial.print(F(" | A1 (extérieure) = "));
-    Serial.print(outsideValue);
-    if (outsideValue < FIL_CUT_THRESHOLD)
+    Serial.print(F(" | A1 (étage) = "));
+    Serial.print(etageValue);
+    if (etageValue < FIL_CUT_THRESHOLD)
         Serial.print(F(" COUPÉ"));
     Serial.println();
 }

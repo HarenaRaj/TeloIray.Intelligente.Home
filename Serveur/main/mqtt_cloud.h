@@ -12,7 +12,8 @@
 //   <base>/status          JSON d'état (système + alarme + lampes), retenu
 //   <base>/online          "online" / "offline", retenu (offline = testament)
 //   <base>/light/<id>/set  commande pour une lampe : "on", "off" ou "toggle"
-//   <base>/alarm/<in|out>/set  armer ("on") / désarmer ("off") l'alarme
+//   <base>/alarm/<in|rdc|etage|out>/set  armer ("on") / désarmer ("off") l'alarme
+//                              (in = RDC + étage ensemble)
 //   <base>/alarm/event     "alarm" à chaque déclenchement (non retenu)
 
 #pragma once
