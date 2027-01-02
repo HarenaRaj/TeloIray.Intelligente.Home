@@ -24,7 +24,7 @@
 #define RDC_FIL_SENSOR_PIN A0   // fil du rez-de-chaussée
 #define ETAGE_FIL_SENSOR_PIN A1 // fil de l'étage (même montage que A0)
 #define FIL_CUT_THRESHOLD 300   // lecture < seuil = fil coupé
-#define FIL_CUT_DELAY_MS 300    // le fil doit rester coupé ce temps-là pour déclencher
+#define FIL_CUT_DELAY_MS 3000    // le fil doit rester coupé ce temps-là pour déclencher
                                 // (les chutes plus courtes sont des parasites : ignorées)
 
 // Affiche les valeurs de A0 et A1 dans le moniteur série (115200 bauds)
@@ -50,6 +50,18 @@ bool outsideAlarmActif = false;
 bool isAlarmActif = false;
 bool rdcTriggered = false;   // le fil du RDC a déclenché l'alarme
 bool etageTriggered = false; // le fil de l'étage a déclenché l'alarme
+
+// Zones des fils (index pour les messages envoyés à l'ESP32)
+#define ZONE_RDC 0
+#define ZONE_ETAGE 1
+
+// Surveillance d'un fil par le filtre anti-parasites
+struct FilWatch
+{
+    byte zone;               // ZONE_RDC ou ZONE_ETAGE
+    unsigned long cutSince;  // début de la coupure en cours (0 = fil intact)
+    int minValue;            // valeur la plus basse lue pendant la coupure
+};
 
 void setup()
 {
@@ -111,17 +123,23 @@ void loop()
 #if SENSOR_DEBUG
     printSensors(rdcValue, etageValue);
 #endif
-    static unsigned long rdcCutSince = 0;
-    static unsigned long etageCutSince = 0;
-    bool rdcCut = filCutConfirmed(rdcValue, rdcCutSince, F("A0 (RDC)")) && rdcAlarmActif;
-    bool etageCut = filCutConfirmed(etageValue, etageCutSince, F("A1 (étage)")) && etageAlarmActif;
-    if (rdcCut)
-        rdcTriggered = true;
-    if (etageCut)
-        etageTriggered = true;
-    if (rdcCut || etageCut)
+    static FilWatch rdcWatch = {ZONE_RDC, 0, 0};
+    static FilWatch etageWatch = {ZONE_ETAGE, 0, 0};
+    bool rdcCut = filCutConfirmed(rdcValue, rdcWatch) && rdcAlarmActif;
+    bool etageCut = filCutConfirmed(etageValue, etageWatch) && etageAlarmActif;
+
+    /* Chaque zone signale son déclenchement une fois (historique de l'ESP) */
+    if (rdcCut && !rdcTriggered)
     {
+        rdcTriggered = true;
         activateAlarme();
+        sendAlarmEvent(ZONE_RDC);
+    }
+    if (etageCut && !etageTriggered)
+    {
+        etageTriggered = true;
+        activateAlarme();
+        sendAlarmEvent(ZONE_ETAGE);
     }
 
     /* Arrêt : quand chaque zone qui a déclenché l'alarme a été désarmée */
@@ -147,42 +165,49 @@ void loop()
 /**
  * @brief
  *
- *  ARMEMENT (télécommande ou interface Web)
- *
- */
-/**
- * @brief
- *
  *  FILTRE ANTI-PARASITES
  *
  */
 // Renvoie true si le fil est coupé sans interruption depuis au moins
-// FIL_CUT_DELAY_MS. cutSince mémorise le début de la coupure (0 = fil intact).
-bool filCutConfirmed(int value, unsigned long &cutSince, const __FlashStringHelper *name)
+// FIL_CUT_DELAY_MS. Une chute plus courte est ignorée, mais signalée à
+// l'ESP32 (durée + valeur la plus basse lue) pour l'historique du site web.
+bool filCutConfirmed(int value, FilWatch &watch)
 {
-    (void)name; // utilisé seulement si SENSOR_DEBUG = 1
     if (value >= FIL_CUT_THRESHOLD)
     {
-#if SENSOR_DEBUG
-        unsigned long duration = millis() - cutSince;
-        if (cutSince != 0 && duration < FIL_CUT_DELAY_MS)
+        unsigned long duration = millis() - watch.cutSince;
+        if (watch.cutSince != 0 && duration < FIL_CUT_DELAY_MS)
         {
+            recordDrop(watch.zone, (unsigned int)duration, watch.minValue);
+#if SENSOR_DEBUG
             Serial.print(F("Chute ignorée sur "));
-            Serial.print(name);
+            Serial.print(watch.zone == ZONE_RDC ? F("A0 (RDC)") : F("A1 (étage)"));
             Serial.print(F(" : "));
             Serial.print(duration);
-            Serial.println(F(" ms"));
-        }
+            Serial.print(F(" ms, valeur min "));
+            Serial.println(watch.minValue);
 #endif
-        cutSince = 0;
+        }
+        watch.cutSince = 0;
         return false;
     }
 
-    if (cutSince == 0)
-        cutSince = millis() | 1; // jamais 0 : 0 veut dire « fil intact »
-    return millis() - cutSince >= FIL_CUT_DELAY_MS;
+    if (watch.cutSince == 0)
+    {
+        watch.cutSince = millis() | 1; // jamais 0 : 0 veut dire « fil intact »
+        watch.minValue = value;
+    }
+    else if (value < watch.minValue)
+        watch.minValue = value;
+    return millis() - watch.cutSince >= FIL_CUT_DELAY_MS;
 }
 
+/**
+ * @brief
+ *
+ *  ARMEMENT (télécommande ou interface Web)
+ *
+ */
 bool isInsideFullyArmed()
 {
     return rdcAlarmActif && etageAlarmActif;
@@ -226,6 +251,7 @@ void setOutsideAlarm(bool active)
     sendState();
 }
 
+// Met en marche les sirènes (le déclenchement est signalé par l'appelant).
 void activateAlarme()
 {
     if (!isAlarmActif)
@@ -233,7 +259,6 @@ void activateAlarme()
         digitalWriteShiftOut(BUZZER_PIN, HIGH); // allumé en continu jusqu'à l'arrêt
         alerteOutside();
         isAlarmActif = true;
-        sendAlarmEvent();
     }
 }
 

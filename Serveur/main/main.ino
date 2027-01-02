@@ -14,11 +14,17 @@
 #include "lights.h"
 #include "alarm_link.h"
 #include "mqtt_cloud.h"
+#include "history.h"
+
+#include <time.h>
 
 WebServer server(HTTP_PORT);
 
 bool isAccessPoint = false;
 unsigned long lastStatusPublish = 0;
+bool historyPending = false; // historique à publier sur le cloud
+unsigned long lastHistoryPublish = 0;
+#define HISTORY_PUBLISH_MIN_MS 2000 // rafale de parasites : une publication max toutes les 2 s
 
 void setup()
 {
@@ -30,11 +36,21 @@ void setup()
     /* Lampes : relais remis dans leur position d'avant la coupure */
     lightsBegin();
 
+    /* Historique de l'alarme, relu depuis la mémoire flash */
+    historyBegin();
+
     /* Alarme : Arduino Uno relié par RS485 */
     alarmBegin();
 
     /* Network */
     startWifi();
+
+    /* Date et heure depuis Internet (UTC ; le navigateur affiche l'heure locale) */
+    if (!isAccessPoint)
+    {
+        configTime(0, 0, "pool.ntp.org", "time.google.com");
+        Serial.println("Heure : synchronisation avec Internet (NTP)...");
+    }
 
     if (MDNS.begin(HOSTNAME))
     {
@@ -47,6 +63,7 @@ void setup()
     server.on("/api/status", HTTP_GET, handleStatus);
     server.on("/api/light", HTTP_POST, handleLight);
     server.on("/api/alarm", HTTP_POST, handleAlarm);
+    server.on("/api/history", HTTP_GET, handleHistory);
     server.onNotFound(handleNotFound);
     server.begin();
 
@@ -81,9 +98,22 @@ void loop()
         mqttPublishAlarmEvent();
 
     /* État publié à chaque changement, à la connexion, puis régulièrement */
-    if (sensedChange || alarmChange || mqttTakeConnectedEvent() ||
+    bool cloudConnected = mqttTakeConnectedEvent();
+    if (sensedChange || alarmChange || cloudConnected ||
         millis() - lastStatusPublish > MQTT_STATUS_INTERVAL_MS)
         publishStatus();
+
+    /* Historique : sauvegarde différée + publication à chaque nouvel événement */
+    historyLoop();
+    if (historyTakeChanged() || cloudConnected)
+        historyPending = true;
+    if (historyPending && millis() - lastHistoryPublish > HISTORY_PUBLISH_MIN_MS)
+    {
+        lastHistoryPublish = millis();
+        // Pas connecté : il sera publié à la prochaine connexion (cloudConnected).
+        mqttPublishHistory(historyJson());
+        historyPending = false;
+    }
 
     updateStatusLed();
     delay(2);
@@ -210,6 +240,7 @@ String buildStatusJson()
     json += ",\"uptime\":" + String(millis() / 1000);
     json += ",\"cloud\":" + String(mqttIsConnected() ? "true" : "false");
     json += ",\"alarm\":" + alarmJson();
+    json += ",\"hist\":" + String(historyVersion()); // change à chaque nouvel événement
     json += ",\"lights\":" + lightsJson();
     json += "}";
     return json;
@@ -236,6 +267,13 @@ void handleStatus()
 {
     server.sendHeader("Cache-Control", "no-store");
     server.send(200, "application/json", buildStatusJson());
+}
+
+// GET /api/history : déclenchements et chutes ignorées (voir history.h)
+void handleHistory()
+{
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "application/json", historyJson());
 }
 
 // POST /api/light avec id=<id de la lampe> et state=on | off | toggle

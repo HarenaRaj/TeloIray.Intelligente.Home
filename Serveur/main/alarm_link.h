@@ -9,7 +9,9 @@
 // télécommande 433 MHz). L'ESP32 dialogue avec lui par RS485 (Serial1) :
 //   Uno -> ESP32 : "STATE rdc=1 etage=1 out=0 alarm=0"
 //                                              (à chaque changement + toutes les 30 s)
-//                  "EVENT alarm"               (déclenchement)
+//                  "EVENT alarm rdc|etage"     (déclenchement, zone du fil coupé)
+//                  "EVENT drop rdc|etage <ms> <min> <n>"
+//                                              (chutes ignorées par le filtre)
 //   ESP32 -> Uno : "SET in|rdc|etage|out 1|0", "GET"
 //
 // L'alarme intérieure a deux fils : RDC (A0) et étage (A1). "in" arme ou
@@ -39,6 +41,9 @@ struct AlarmState
 
 // Nom lisible d'une zone, pour le moniteur série.
 const char *alarmZoneName(AlarmZone zone);
+
+// Identifiant d'une zone : "in", "out", "rdc", "etage".
+const char *alarmZoneId(AlarmZone zone);
 
 void alarmBegin();
 

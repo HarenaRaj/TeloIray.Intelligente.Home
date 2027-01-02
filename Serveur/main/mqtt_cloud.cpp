@@ -20,6 +20,7 @@ static String topicLightFilter; // "<base>/light/+/set"
 static String topicAlarmPrefix; // "<base>/alarm/"
 static String topicAlarmFilter; // "<base>/alarm/+/set"
 static String topicAlarmEvent;  // "<base>/alarm/event"
+static String topicHistory;     // "<base>/history"
 
 static const char SET_SUFFIX[] = "/set";
 static const size_t SET_SUFFIX_LEN = sizeof(SET_SUFFIX) - 1;
@@ -120,6 +121,7 @@ void mqttBegin()
     topicAlarmPrefix = base + "/alarm/";
     topicAlarmFilter = topicAlarmPrefix + "+/set";
     topicAlarmEvent = topicAlarmPrefix + "event";
+    topicHistory = base + "/history";
 
     // Identifiant unique : hostname + fin de l'adresse MAC
     uint64_t mac = ESP.getEfuseMac();
@@ -184,6 +186,13 @@ void mqttPublishStatus(const String &json)
         return;
     // enqueue : non bloquant pour loop(), envoyé par la tâche MQTT
     esp_mqtt_client_enqueue(client, topicStatus.c_str(), json.c_str(), json.length(), 1, 1, true);
+}
+
+bool mqttPublishHistory(const String &json)
+{
+    if (client == nullptr || !connected)
+        return false;
+    return esp_mqtt_client_enqueue(client, topicHistory.c_str(), json.c_str(), json.length(), 1, 1, true) >= 0;
 }
 
 void mqttPublishAlarmEvent()

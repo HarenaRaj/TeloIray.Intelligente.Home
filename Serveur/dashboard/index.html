@@ -45,6 +45,12 @@
   .zone button { padding: 8px 14px; border-radius: 8px; border: 1px solid #8886; background: #8882;
                  color: inherit; font: inherit; cursor: pointer; }
   .zone button:disabled { opacity: .4; cursor: default; }
+  .hist h3 { font-size: .9rem; margin: 14px 0 6px; opacity: .8; }
+  .ev { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0;
+        border-top: 1px solid #8882; font-size: .9rem; }
+  .ev .when { opacity: .7; white-space: nowrap; }
+  .ev.alert span:first-child { color: var(--warn); font-weight: 600; }
+  .empty { opacity: .6; font-size: .85rem; margin: 4px 0; }
   details { margin-top: 24px; border: 1px solid #8884; border-radius: 12px; padding: 12px 16px; }
   summary { cursor: pointer; opacity: .8; }
   .link { background: none; border: 0; padding: 8px; font-size: .85rem; opacity: .7; text-decoration: underline; }
@@ -80,6 +86,7 @@
     </div>
 
     <div id="alarm"></div>
+    <div id="history"></div>
     <div id="lights"><p class="sub">En attente de l'état de la maison...</p></div>
 
     <details>
@@ -191,6 +198,45 @@ function toggle(id, btn) {
   client.publish(settings.base + '/light/' + id + '/set', 'toggle', { qos: 1 });
 }
 
+// Historique (ESP32) : déclenchements de l'alarme et chutes ignorées par le
+// filtre anti-parasites. Heures en UTC côté ESP, affichées à l'heure locale.
+const HIST_ZONES = { rdc: 'RDC (A0)', etage: 'Étage (A1)' };
+
+function fmtTime(t) {
+  return t ? new Date(t * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'medium' })
+           : 'heure inconnue';
+}
+
+function renderHistory(h) {
+  const root = $('history');
+  const wasOpen = root.querySelector('details')?.open;
+  root.replaceChildren();
+  if (!h) return;
+  const box = el('details', 'hist');
+  box.open = !!wasOpen;
+  box.append(el('summary', '', "Historique de l'alarme : " + h.alarms.length +
+    ' déclenchement(s), ' + h.drops.length + ' chute(s) ignorée(s)'));
+
+  box.append(el('h3', '', 'Déclenchements'));
+  if (!h.alarms.length) box.append(el('p', 'empty', 'Aucun déclenchement enregistré.'));
+  for (const [t, z] of h.alarms) {
+    const row = el('div', 'ev alert');
+    row.append(el('span', '', '⚠ ' + (HIST_ZONES[z] || 'zone inconnue')), el('span', 'when', fmtTime(t)));
+    box.append(row);
+  }
+
+  box.append(el('h3', '', 'Chutes ignorées (parasites, trop courtes pour déclencher)'));
+  if (!h.drops.length) box.append(el('p', 'empty', 'Aucune chute enregistrée.'));
+  for (const [t, z, ms, min, n] of h.drops) {
+    const row = el('div', 'ev');
+    const what = (HIST_ZONES[z] || 'zone inconnue') + ' : ' + ms + ' ms, valeur min ' + min +
+      (n > 1 ? ' (' + n + ' chutes en rafale : la plus longue, la plus basse)' : '');
+    row.append(el('span', '', what), el('span', 'when', fmtTime(t)));
+    box.append(row);
+  }
+  root.append(box);
+}
+
 function render(d) {
   renderAlarm(d.alarm);
   renderLights(d.lights || []);
@@ -233,7 +279,7 @@ function connect(s) {
     $('cloud').textContent = 'connecté';
     setDot('cloudDot', true);
     $('msg').textContent = '';
-    client.subscribe([s.base + '/status', s.base + '/online'], { qos: 1 });
+    client.subscribe([s.base + '/status', s.base + '/online', s.base + '/history'], { qos: 1 });
   });
 
   client.on('reconnect', () => { $('cloud').textContent = 'reconnexion...'; setDot('cloudDot', null); });
@@ -257,6 +303,8 @@ function connect(s) {
       renderLights(lastLights);
     } else if (topic === s.base + '/status') {
       try { render(JSON.parse(text)); } catch (e) { /* message invalide ignoré */ }
+    } else if (topic === s.base + '/history') {
+      try { renderHistory(JSON.parse(text)); } catch (e) { /* message invalide ignoré */ }
     }
   });
 }

@@ -18,7 +18,10 @@
 // Protocole texte, une ligne par message :
 //   Uno -> ESP32 : "STATE rdc=1 etage=1 out=0 alarm=0"
 //                                              (à chaque changement + toutes les 30 s)
-//                  "EVENT alarm"               (déclenchement de l'alarme)
+//                  "EVENT alarm rdc|etage"     (déclenchement, zone du fil coupé)
+//                  "EVENT drop rdc|etage <ms> <min> <n>"
+//                                              (n chutes ignorées par le filtre,
+//                                               la plus longue en ms, valeur min)
 //   ESP32 -> Uno : "SET in 1|0"                (armer / désarmer RDC + étage ensemble)
 //                  "SET rdc 1|0"               (intérieure, rez-de-chaussée seul)
 //                  "SET etage 1|0"             (intérieure, étage seul)
@@ -36,6 +39,7 @@
 #define ESP_LINK_TX_PIN 11
 #define ESP_LINK_DE_PIN 8
 #define ESP_LINK_DEBUG 0
+#define ESP_LINK_DROP_INTERVAL 1000 // chutes ignorées : un message max par zone et par seconde
 
 SoftwareSerial espSerial(ESP_LINK_RX_PIN, ESP_LINK_TX_PIN);
 
@@ -116,10 +120,59 @@ void sendState()
     lastStateSent = millis();
 }
 
-void sendAlarmEvent()
+const char *espZoneId(byte zone)
 {
-    espLinkSendLine("EVENT alarm");
+    return zone == ZONE_RDC ? "rdc" : "etage";
+}
+
+// Déclenchement par le fil d'une zone (ZONE_RDC / ZONE_ETAGE).
+void sendAlarmEvent(byte zone)
+{
+    char line[24];
+    snprintf(line, sizeof(line), "EVENT alarm %s", espZoneId(zone));
+    espLinkSendLine(line);
     sendState();
+}
+
+// Chutes ignorées par le filtre : regroupées si elles arrivent en rafale
+// (au plus un message par zone et par ESP_LINK_DROP_INTERVAL ms), pour ne
+// pas saturer la liaison ni gêner la télécommande.
+struct DropReport
+{
+    unsigned int count;    // nombre de chutes regroupées
+    unsigned int maxMs;    // durée de la plus longue
+    int minValue;          // valeur la plus basse lue
+    unsigned long lastSent;
+};
+DropReport dropReports[2];
+
+void recordDrop(byte zone, unsigned int durationMs, int minValue)
+{
+    DropReport &report = dropReports[zone];
+    if (report.count == 0 || minValue < report.minValue)
+        report.minValue = minValue;
+    if (durationMs > report.maxMs)
+        report.maxMs = durationMs;
+    if (report.count < 60000)
+        report.count++;
+}
+
+void flushDrops()
+{
+    for (byte zone = 0; zone < 2; zone++)
+    {
+        DropReport &report = dropReports[zone];
+        if (report.count == 0 || millis() - report.lastSent < ESP_LINK_DROP_INTERVAL)
+            continue;
+
+        char line[40];
+        snprintf(line, sizeof(line), "EVENT drop %s %u %d %u",
+                 espZoneId(zone), report.maxMs, report.minValue, report.count);
+        espLinkSendLine(line);
+        report.count = 0;
+        report.maxMs = 0;
+        report.lastSent = millis();
+    }
 }
 
 void executeEspCommand(const char *line)
@@ -192,6 +245,8 @@ void handleEspLink()
             espLineOverflow = true; // ligne trop longue : ignorée
         }
     }
+
+    flushDrops();
 
     if (millis() - lastStateSent > ESP_LINK_STATE_INTERVAL)
         sendState();

@@ -1,5 +1,6 @@
 #include "alarm_link.h"
 #include "config.h"
+#include "history.h"
 
 static char lineBuffer[48];
 static size_t lineLength = 0;
@@ -44,7 +45,7 @@ static void sendLine(const char *line)
 }
 
 // Identifiant d'une zone dans le protocole ("SET <id> 1|0").
-static const char *zoneId(AlarmZone zone)
+const char *alarmZoneId(AlarmZone zone)
 {
     switch (zone)
     {
@@ -93,7 +94,7 @@ static bool zoneIs(AlarmZone zone, bool armed)
 static void sendSet(AlarmZone zone, bool armed)
 {
     char line[20];
-    snprintf(line, sizeof(line), "SET %s %d", zoneId(zone), armed ? 1 : 0);
+    snprintf(line, sizeof(line), "SET %s %d", alarmZoneId(zone), armed ? 1 : 0);
     sendLine(line);
     pendingSince = millis();
 }
@@ -113,10 +114,28 @@ void alarmBegin()
 // Interprète une ligne reçue de l'Uno. Renvoie true si l'état a changé.
 static bool parseLine(const char *line, bool &triggeredEvent)
 {
-    if (strcmp(line, "EVENT alarm") == 0)
+    // "EVENT alarm <zone>" : déclenchement (zone = fil coupé : rdc / etage)
+    if (strncmp(line, "EVENT alarm", 11) == 0 && (line[11] == '\0' || line[11] == ' '))
     {
+        const char *zone = line[11] == ' ' ? line + 12 : "";
+        int index = findAlarmZone(zone, strlen(zone));
         triggeredEvent = true;
-        Serial.println("Alarme : DÉCLENCHEMENT signalé par l'Uno !");
+        historyAddAlarm(index);
+        Serial.printf("Alarme : DÉCLENCHEMENT signalé par l'Uno (%s) !\n",
+                      index < 0 ? "zone inconnue" : alarmZoneName((AlarmZone)index));
+        return false;
+    }
+
+    // "EVENT drop <zone> <ms> <min> <n>" : chute(s) ignorée(s) par le filtre
+    char zone[8];
+    unsigned int durationMs, minValue, count;
+    if (sscanf(line, "EVENT drop %7s %u %u %u", zone, &durationMs, &minValue, &count) == 4)
+    {
+        int index = findAlarmZone(zone, strlen(zone));
+        historyAddDrop(index, durationMs, minValue, count);
+        Serial.printf("Alarme : chute ignorée sur %s, %u ms, valeur min %u (%u chute(s)).\n",
+                      index < 0 ? "zone inconnue" : alarmZoneName((AlarmZone)index),
+                      durationMs, minValue, count);
         return false;
     }
 
